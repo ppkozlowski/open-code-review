@@ -169,6 +169,8 @@ type Agent struct {
 	totalCacheReadTokens  int64 // accumulated cache read tokens, accessed atomically
 	totalCacheWriteTokens int64 // accumulated cache write tokens, accessed atomically
 	subtaskFailed         int64 // count of failed subtasks, accessed atomically
+	modelMu               sync.Mutex
+	resolvedModel         string // concrete model reported by the LLM API response (resolves routing aliases like openrouter/auto)
 	warningsMu            sync.Mutex
 	warnings              []AgentWarning
 	compressionMu         sync.Mutex
@@ -341,6 +343,27 @@ func (a *Agent) TotalCacheReadTokens() int64 {
 // TotalCacheWriteTokens returns the accumulated cache write tokens from all LLM calls.
 func (a *Agent) TotalCacheWriteTokens() int64 {
 	return atomic.LoadInt64(&a.totalCacheWriteTokens)
+}
+
+// recordModel captures the concrete model name reported by an LLM API response.
+// With routing aliases (e.g. openrouter/auto) the requested model differs from the
+// model that actually served the request; this records the latter so it can be
+// surfaced in the review output. Empty values are ignored; last non-empty wins.
+func (a *Agent) recordModel(m string) {
+	if m == "" {
+		return
+	}
+	a.modelMu.Lock()
+	a.resolvedModel = m
+	a.modelMu.Unlock()
+}
+
+// ResolvedModel returns the concrete model name reported by the LLM API, or an
+// empty string if no response carried one.
+func (a *Agent) ResolvedModel() string {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	return a.resolvedModel
 }
 
 // Warnings returns a copy of non-fatal warnings recorded during review.
@@ -635,6 +658,7 @@ func (a *Agent) executeReviewFilter(ctx context.Context, d model.Diff, newPath s
 		return
 	}
 	rec.SetResponse(resp, time.Since(startTime))
+	a.recordModel(resp.Model)
 	if resp.Usage != nil {
 		atomic.AddInt64(&a.totalInputTokens, resp.Usage.PromptTokens)
 		atomic.AddInt64(&a.totalOutputTokens, resp.Usage.CompletionTokens)
@@ -845,6 +869,7 @@ func (a *Agent) executePlanPhase(ctx context.Context, newPath, rawDiff, changeFi
 		return "", fmt.Errorf("plan request: %w", err)
 	}
 	rec.SetResponse(resp, time.Since(startTime))
+	a.recordModel(resp.Model)
 	if resp.Usage != nil {
 		atomic.AddInt64(&a.totalInputTokens, resp.Usage.PromptTokens)
 		atomic.AddInt64(&a.totalOutputTokens, resp.Usage.CompletionTokens)
@@ -927,6 +952,7 @@ func (a *Agent) performLlmCodeReview(ctx context.Context, messages []llm.Message
 			return fmt.Errorf("LLM completion error: %w", err)
 		}
 		rec.SetResponse(resp, duration)
+		a.recordModel(resp.Model)
 		// Record LLM metrics with token info from API response usage field.
 		totalTokens := int64(0)
 		if resp.Usage != nil {
@@ -1335,6 +1361,7 @@ func (a *Agent) runCompression(ctx context.Context, msgs []llm.Message, filePath
 		return msgs[:part.frozenEnd], fmt.Errorf("memory compression: %w", err)
 	}
 	rec.SetResponse(resp, duration)
+	a.recordModel(resp.Model)
 	if resp.Usage != nil {
 		atomic.AddInt64(&a.totalInputTokens, resp.Usage.PromptTokens)
 		atomic.AddInt64(&a.totalOutputTokens, resp.Usage.CompletionTokens)

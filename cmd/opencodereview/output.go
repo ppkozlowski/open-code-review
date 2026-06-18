@@ -178,6 +178,7 @@ func buildDiffLines(comment model.LlmComment) []suggestdiff.DiffLine {
 type jsonSummary struct {
 	FilesReviewed    int64  `json:"files_reviewed"`
 	Comments         int64  `json:"comments"`
+	Model            string `json:"model,omitempty"` // concrete model reported by the API (resolves routing aliases like openrouter/auto)
 	TotalTokens      int64  `json:"total_tokens"`
 	InputTokens      int64  `json:"input_tokens"`
 	OutputTokens     int64  `json:"output_tokens"`
@@ -208,6 +209,7 @@ func outputJSON(comments []model.LlmComment) error {
 }
 
 func outputJSONWithWarnings(comments []model.LlmComment, warnings []agent.AgentWarning,
+	resolvedModel string,
 	filesReviewed, inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens int64, duration time.Duration) error {
 	out := jsonOutput{
 		Status:   "success",
@@ -215,6 +217,7 @@ func outputJSONWithWarnings(comments []model.LlmComment, warnings []agent.AgentW
 		Summary: &jsonSummary{
 			FilesReviewed:    filesReviewed,
 			Comments:         int64(len(comments)),
+			Model:            resolvedModel,
 			TotalTokens:      totalTokens,
 			InputTokens:      inputTokens,
 			OutputTokens:     outputTokens,
